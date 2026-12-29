@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>폰트 글자 이미지 만들기</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#10141a;color:#edf4fa;font:15px/1.6 "Malgun Gothic",sans-serif}
+main{max-width:900px;margin:6vh auto;padding:20px}
+h1{margin:4px 0;font-size:28px}
+small{color:#6aded1;letter-spacing:2px}
+p,output{color:#afbdcc}
+section{background:#1a202a;border:1px solid #303947;padding:20px;border-radius:14px;margin:20px 0}
+.controls,footer{display:flex;gap:20px;align-items:center;flex-wrap:wrap}
+label{display:flex;align-items:center;gap:8px}
+input{accent-color:#60dbbc;max-width:100%}
+button,::file-selector-button{border:none;border-radius:7px;padding:10px 14px;font:inherit;background:#364455;color:white;cursor:pointer}
+::file-selector-button{margin-right:12px}
+#save{background:#63dfbd;color:#102822;font-weight:bold}
+button:disabled{opacity:.5;cursor:default}
+.view{background:#090c11;padding:16px;margin-top:14px;overflow:auto;border-radius:8px}
+canvas{display:block;image-rendering:pixelated}
+#tiles{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+#tiles canvas{width:64px;height:64px;background:black;border:1px solid #374152}
+textarea{display:block;width:100%;margin:8px 0;padding:12px;resize:vertical;background:#090c11;color:white;border:1px solid #495568;border-radius:8px;font-family:inherit;font-size:16px;line-height:1.6}
+.view{max-height:260px}
+#tiles{max-height:340px;overflow:auto}
+#tiles canvas.invalid{border:2px solid salmon}
+#status{display:block;margin-top:14px}
+</style>
+<main>
+<small>GAME OCR TRAINER</small>
+<h1>폰트 글자 이미지 만들기</h1>
+<p>폰트 파일을 선택해 게임 화면과 비교하세요. 모든 작업은 이 브라우저 안에서 처리됩니다.</p>
+<section>
+<input id="file" type="file" accept=".ttf,.otf" aria-label="폰트 파일">
+<hr style="border:0;border-top:1px solid #303947;margin:18px 0">
+<div class="controls">
+<label>크기 <input id="size" type="range" min="10" max="48" value="18"><span id="px"></span></label>
+<label><input id="bold" type="checkbox">굵게</label>
+<label><input id="mono" type="checkbox">픽셀 이진화</label>
+<label>미리보기 색상 <input id="color" type="color" value="#38ff48"></label>
+</div>
+<div class="controls" style="margin-top:20px">
+<label for="text">원본 문장</label>
+<label><input id="unique" type="checkbox" checked>중복 글자 한 번만 저장</label>
+<button id="reset">숫자 기본값</button>
+</div>
+<textarea id="text" rows="3" placeholder="여러 줄로 입력하세요" spellcheck="false">0123456789/</textarea>
+<output id="summary"></output>
+<div class="view"><small>실제 크기</small><div id="actual"></div></div>
+<div class="view"><small>3배 확대</small><div id="zoom"></div></div>
+</section>
+<section>
+<strong id="count"></strong>
+<div id="tiles"></div>
+<p>색상과 관계없이 검은 배경에 흰 글자로 저장합니다. 빠진 글자나 네모로 표시된 글자가 없는지 확인하세요.</p>
+<p id="notice" hidden>현재 숫자 모델은 0~9와 /만 학습합니다. 다른 글자는 유니코드 이름으로 저장되며 숫자 학습에서 제외됩니다.</p>
+<footer><button id="save" disabled>PNG 저장</button><output>저장 폴더로 game-ocr-trainer의 extra를 선택하세요.</output></footer>
+<output id="status" role="status">현재 미리보기는 브라우저 기본 글꼴입니다.</output>
+</section>
+</main>
+<script>
+const get = id => document.getElementById(id)
+const save = get("save")
+const statusLine = get("status")
+let family = "sans-serif"
+let loaded = false
+
+// 여백을 포함해 그린 다음 실제 글자가 차지하는 부분만 잘라냅니다.
+function render(text, color, square) {
+  const size = Number(get("size").value)
+  const font = (get("bold").checked ? "bold " : "") + size + "px " + family
+  const canvas = document.createElement("canvas")
+  const ctx = canvas.getContext("2d")
+  ctx.font = font
+  const box = ctx.measureText(text)
+  const width = Math.ceil(box.actualBoundingBoxLeft + box.actualBoundingBoxRight) + 6
+  const height = Math.ceil(box.actualBoundingBoxAscent + box.actualBoundingBoxDescent) + 6
+  canvas.width = square ? Math.max(width,height) : width
+  canvas.height = square ? canvas.width : height
+  ctx.font = font
+  ctx.fillStyle = "white"
+  ctx.fillText(text, Math.floor((canvas.width-width)/2)+3+box.actualBoundingBoxLeft,
+    Math.floor((canvas.height-height)/2)+3+box.actualBoundingBoxAscent)
+  if (get("mono").checked) {
+    const pixels = ctx.getImageData(0,0,canvas.width,canvas.height)
+    for (let i=3; i<pixels.data.length; i+=4)
+      pixels.data[i] = pixels.data[i] >= 128 ? 255 : 0
+    ctx.putImageData(pixels,0,0)
+  }
+  ctx.globalCompositeOperation = "source-in"
+  ctx.fillStyle = color
+  ctx.fillRect(0,0,canvas.width,canvas.height)
+  ctx.globalCompositeOperation = "destination-over"
+  ctx.fillStyle = square ? "black" : "#090c11"
+  ctx.fillRect(0,0,canvas.width,canvas.height)
+  return canvas
+}
+
+// 한글 자모나 조합 문자를 눈에 보이는 글자 단위로 다룹니다.
+const segmenter = new Intl.Segmenter("ko", {granularity:"grapheme"})
+function letters(text) {
+  return Array.from(segmenter.segment(text), item => item.segment)
+}
+
+// Windows 파일명에 쓸 수 없는 기호와 영문 대소문자도 구분합니다.
+function filename(label) {
+  if (label === "/") return "slash"
+  if (/^[0-9]$/.test(label)) return label
+  return Array.from(label, c => "U+" + c.codePointAt(0).toString(16).toUpperCase().padStart(4,"0")).join("-")
+}
+
+function preview(text) {
+  get("actual").replaceChildren()
+  get("zoom").replaceChildren()
+  for (const line of text.split("\n")) {
+    const chars = letters(line.replaceAll("\t","    ") || " ")
+    for (let i=0; i<chars.length; i+=48) {
+      const sample = render(chars.slice(i,i+48).join(""),get("color").value,false)
+      get("actual").append(sample)
+      const zoom = document.createElement("canvas")
+      zoom.width = sample.width * 3
+      zoom.height = sample.height * 3
+      const ctx = zoom.getContext("2d")
+      ctx.imageSmoothingEnabled = false
+      ctx.drawImage(sample,0,0,zoom.width,zoom.height)
+      get("zoom").append(zoom)
+    }
+  }
+}
+
+let labels = []
+let saving = false
+function refresh() {
+  get("px").textContent = get("size").value + "px"
+  const text = get("text").value.normalize("NFC")
+  const chars = letters(text).filter(c => c.trim())
+  const distinct = [...new Set(chars)]
+  labels = get("unique").checked ? distinct : chars
+  get("summary").textContent = "공백 제외 " + chars.length + "글자 · 고유 글자 " + distinct.length + "개"
+  get("count").textContent = "학습용 원본 · " + labels.length + "장"
+  get("notice").hidden = distinct.every(c => /^[0-9/]$/.test(c))
+  save.textContent = "PNG " + labels.length + "장 저장"
+  preview(text)
+  const tiles = get("tiles")
+  tiles.replaceChildren()
+  let valid = true
+  for (const label of labels) {
+    const tile = render(label,"white",true)
+    tile.dataset.label = filename(label)
+    tile.title = label + " · " + tile.dataset.label
+    const pixels = tile.getContext("2d").getImageData(0,0,tile.width,tile.height)
+    if (!pixels.data.some((v,i)=>i%4===0 && v>100)) {
+      valid = false
+      tile.className = "invalid"
+    }
+    tiles.append(tile)
+  }
+  save.disabled = saving || !loaded || !valid || !labels.length
+  if (!labels.length) statusLine.textContent = "저장할 글자를 입력하세요."
+  else if (!loaded) statusLine.textContent = "폰트 파일을 선택하세요. 현재 미리보기는 기본 글꼴입니다."
+  else statusLine.textContent = valid ? "저장할 글자를 확인하세요." : "빨간 테두리의 빈 글자를 확인하세요."
+}
+
+get("reset").onclick = () => {
+  get("text").value = "0123456789/"
+  refresh()
+}
+get("file").onchange = async () => {
+  const file = get("file").files[0]
+  if (!file) return
+  loaded = false
+  save.disabled = true
+  try {
+    const name = "LocalDigits" + Date.now()
+    const face = new FontFace(name, await file.arrayBuffer())
+    await face.load()
+    document.fonts.add(face)
+    family = name
+    loaded = true
+    refresh()
+  } catch {
+    statusLine.textContent = "폰트를 읽지 못했습니다. TTF 또는 OTF 파일을 확인하세요."
+  }
+}
+for (const id of ["size","bold","mono","color","text","unique"]) get(id).oninput = refresh
+
+save.onclick = async () => {
+  if (!window.showDirectoryPicker) {
+    statusLine.textContent = "폴더 저장을 지원하는 데스크톱 Chrome 또는 Edge에서 열어 주세요."
+    return
+  }
+  const tiles = [...get("tiles").children]
+  const tag = "font_" + get("size").value + "px_" + Date.now()
+  save.disabled = true
+  saving = true
+  let count = 0
+  try {
+    const folder = await window.showDirectoryPicker({mode:"readwrite"})
+    for (const tile of tiles) {
+      const name = tile.dataset.label + "_" + tag + "_" + count + ".png"
+      const file = await folder.getFileHandle(name,{create:true})
+      const writer = await file.createWritable()
+      const png = await new Promise(resolve=>tile.toBlob(resolve))
+      await writer.write(png)
+      await writer.close()
+      count++
+    }
+    statusLine.textContent = folder.name + "에 " + count + "장을 저장했습니다."
+  } catch (error) {
+    statusLine.textContent = count + "장 저장 후 중단되었습니다. " + error.message
+  } finally {
+    saving = false
+    save.disabled = !loaded || !labels.length || !!get("tiles").querySelector(".invalid")
+  }
+}
+refresh()
+</script>
+</html>
